@@ -1,0 +1,50 @@
+# Apply after docker-compose.yml with a separate project name.
+x-contracts: &contracts
+  contracts: {condition: service_healthy}
+
+services:
+  contracts:
+    build:
+      context: .
+      dockerfile: stubs/Dockerfile
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1/health')"]
+      interval: 3s
+      timeout: 2s
+      retries: 15
+  postgres:
+    ports:
+      - "127.0.0.1:55432:5432"
+  calls:
+    environment:
+      CHATS_URL: http://contracts
+    depends_on: *contracts
+  chats:
+    environment:
+      FILES_URL: http://contracts
+    depends_on: *contracts
+  status:
+    environment:
+      CHATS_URL: http://contracts
+    depends_on: *contracts
+  notifications:
+    environment:
+      ENABLE_INTERNAL_API: "1"
+      CHATS_URL: http://contracts
+    depends_on: *contracts
+  stories:
+    environment:
+      SUBSCRIPTIONS_URL: http://contracts
+      FILES_URL: http://contracts
+    depends_on: *contracts
+  channels:
+    environment:
+      FILES_URL: http://contracts
+    depends_on: *contracts
+  files:
+    environment:
+      FILE_ASYNC_THRESHOLD: "16"
+      FILE_PROCESSING_SECONDS: "0.5"
+  account:
+    environment:
+      DEV_FIXED_VERIFICATION_CODE: "314159"
