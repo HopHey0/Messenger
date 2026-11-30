@@ -1,0 +1,5 @@
+CREATE DATABASE account;
+CREATE DATABASE status;
+CREATE DATABASE chats;
+CREATE DATABASE notifications;
+CREATE DATABASE subscriptions;
