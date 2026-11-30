@@ -1,0 +1,143 @@
+x-app: &app
+  healthcheck:
+    start_period: 10s
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1/health')"]
+    interval: 5s
+    timeout: 3s
+    retries: 12
+
+x-auth: &auth
+  JWT_SECRET: "${JWT_SECRET:?Set JWT_SECRET in .env}"
+
+x-broker: &broker
+  <<: *auth
+  RABBIT_USER: "${RABBIT_USER:-messenger}"
+  RABBIT_PASS: "${RABBIT_PASS:?Set RABBIT_PASS in .env}"
+  RABBIT_HOST: rabbitmq
+
+x-database: &database
+  POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+
+x-dependencies: &dependencies
+  postgres: &healthy {condition: service_healthy}
+  rabbitmq: *healthy
+
+services:
+  rabbitmq:
+    image: rabbitmq:3-management
+    environment:
+      RABBITMQ_DEFAULT_USER: "${RABBIT_USER:-messenger}"
+      RABBITMQ_DEFAULT_PASS: "${RABBIT_PASS:?Set RABBIT_PASS in .env}"
+    ports:
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
+    volumes:
+      - rabbit:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: messenger
+      <<: *database
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/10-services.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "messenger"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  account:
+    <<: *app
+    build: {context: ., dockerfile: services/account/Dockerfile}
+    ports: ["127.0.0.1:8001:80"]
+    depends_on: *dependencies
+    environment:
+      <<: [*broker, *database]
+      POSTGRES_DB: account
+      MAIL_BACKEND: "${MAIL_BACKEND:-console}"
+      DEV_FIXED_VERIFICATION_CODE: "${DEV_FIXED_VERIFICATION_CODE:-}"
+
+  status:
+    <<: *app
+    build: {context: ., dockerfile: services/status/Dockerfile}
+    ports: ["127.0.0.1:8002:80"]
+    depends_on: *dependencies
+    environment:
+      <<: [*broker, *database]
+      POSTGRES_DB: status
+
+  chats:
+    <<: *app
+    build: {context: ., dockerfile: services/chats/Dockerfile}
+    ports: ["127.0.0.1:8003:80"]
+    depends_on: *dependencies
+    environment:
+      <<: [*broker, *database]
+      POSTGRES_DB: chats
+
+  calls:
+    <<: *app
+    build: {context: ., dockerfile: services/calls/Dockerfile}
+    ports: ["127.0.0.1:8004:80"]
+    depends_on: {rabbitmq: *healthy}
+    environment:
+      <<: *broker
+
+  files:
+    <<: *app
+    build: {context: ., dockerfile: services/files/Dockerfile}
+    ports: ["127.0.0.1:8005:80"]
+    depends_on: {rabbitmq: *healthy}
+    environment:
+      <<: *broker
+      FILE_DIRECTORY: /data/files
+    volumes: ["files:/data/files"]
+
+  stories:
+    <<: *app
+    build: {context: ., dockerfile: services/stories/Dockerfile}
+    ports: ["127.0.0.1:8006:80"]
+    depends_on: {rabbitmq: *healthy}
+    environment:
+      <<: *broker
+      DEMO_CONTACTS: "${DEMO_CONTACTS:-}"
+
+  channels:
+    <<: *app
+    build: {context: ., dockerfile: services/channels/Dockerfile}
+    ports: ["127.0.0.1:8007:80"]
+    depends_on: {rabbitmq: *healthy}
+    environment:
+      <<: *broker
+      CHANNEL_SUBSCRIBERS: "${CHANNEL_SUBSCRIBERS:-}"
+
+  notifications:
+    <<: *app
+    build: {context: ., dockerfile: services/notifications/Dockerfile}
+    ports: ["127.0.0.1:8008:80"]
+    depends_on: *dependencies
+    environment:
+      <<: [*broker, *database]
+      POSTGRES_DB: notifications
+      ENABLE_INTERNAL_API: "${ENABLE_INTERNAL_API:-0}"
+      PUSH_FAIL: "${PUSH_FAIL:-0}"
+
+  subscriptions:
+    <<: *app
+    build: {context: ., dockerfile: services/subscriptions/Dockerfile}
+    ports: ["127.0.0.1:8009:80"]
+    depends_on: *dependencies
+    environment:
+      <<: [*broker, *database]
+      POSTGRES_DB: subscriptions
+
+volumes:
+  rabbit:
+  postgres:
+  files:
