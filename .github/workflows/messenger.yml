@@ -18,6 +18,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+
       - name: Build and start services
         run: |
           echo RABBIT_USER=messenger > .env
@@ -25,46 +26,50 @@ jobs:
             echo "$key=$(openssl rand -hex 32)" >> .env
           done
           docker compose up --build --wait --wait-timeout 240
+
       - name: Test services
         run: |
           pip install -r requirements-dev.txt
           python -m pytest --component-containers -ra --junitxml=results.xml
           if grep -q '<skipped' results.xml; then exit 1; fi
 
-      - name: Publish Files to Docker Hub
+      - name: Publish Calls to Docker Hub
         if: env.RELEASE == 'true' && env.DOCKERHUB == 'true'
         env:
           USERNAME: ${{ secrets.DOCKER_USERNAME }}
           TOKEN: ${{ secrets.DOCKER_PASSWORD }}
         run: |
           echo "$TOKEN" | docker login -u "$USERNAME" --password-stdin
-          docker tag "$(docker compose images -q files)" "$USERNAME/messenger-files:$GITHUB_SHA"
-          docker push "$USERNAME/messenger-files:$GITHUB_SHA"
+          docker tag "$(docker compose images -q calls)" "$USERNAME/messenger-calls:$GITHUB_SHA"
+          docker push "$USERNAME/messenger-calls:$GITHUB_SHA"
 
-      - name: Publish Calls to Yandex Container Registry
+      - name: Log in to Yandex Container Registry
+        if: env.RELEASE == 'true' && env.YANDEX == 'true'
+        uses: yc-actions/yc-cr-login@v3
+        with:
+          yc-sa-json-credentials: ${{ secrets.YC_KEYS }}
+
+      - name: Publish Files to Yandex Container Registry
         if: env.RELEASE == 'true' && env.YANDEX == 'true'
         env:
-          KEY: ${{ secrets.YC_KEYS }}
           IMAGE: cr.yandex/${{ secrets.YC_REGISTRY_ID }}/${{ secrets.YC_CONTAINER_NAME }}:${{ github.sha }}
         run: |
-          printf '%s' "$KEY" | docker login cr.yandex -u json_key --password-stdin
-          docker tag "$(docker compose images -q calls)" "$IMAGE"
+          docker tag "$(docker compose images -q files)" "$IMAGE"
           docker push "$IMAGE"
-      - uses: yc-actions/yc-sls-container-deploy@v5
+
+      - name: Deploy Files to Yandex Serverless Containers
         if: env.RELEASE == 'true' && env.YANDEX == 'true' && env.DEPLOY == 'true'
+        uses: yc-actions/yc-sls-container-deploy@v5
         with:
           yc-sa-json-credentials: ${{ secrets.YC_KEYS }}
           folder-id: ${{ secrets.YC_FOLDER_ID }}
           container-name: ${{ secrets.YC_CONTAINER_NAME }}
           revision-image-url: cr.yandex/${{ secrets.YC_REGISTRY_ID }}/${{ secrets.YC_CONTAINER_NAME }}:${{ github.sha }}
           revision-service-account-id: ${{ secrets.YC_SA_ID }}
-          revision-network-id: ${{ secrets.YC_NETWORK_ID }}
           revision-memory: 512Mb
           revision-env: |
             JWT_SECRET=${{ secrets.JWT_SECRET }}
-            RABBIT_HOST=${{ secrets.RABBIT_HOST }}
-            RABBIT_USER=${{ secrets.RABBIT_USER }}
-            RABBIT_PASS=${{ secrets.RABBIT_PASS }}
-            CHATS_URL=${{ secrets.CHATS_URL }}
+            FILE_DIRECTORY=/tmp/messenger-files
+
       - if: always()
         run: docker compose down -v
