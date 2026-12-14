@@ -8,4 +8,4 @@ COPY infra infra
 COPY services/calls services/calls
 ENV PYTHONPATH=/work
 WORKDIR /work/services/calls
-CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port 80"]
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-80}"]

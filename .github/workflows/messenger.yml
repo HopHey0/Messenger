@@ -1,0 +1,70 @@
+name: Messenger
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  messenger:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      COMPOSE_FILE: docker-compose.yml:docker-compose.test.yml
+      RELEASE: ${{ github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+      DOCKERHUB: ${{ secrets.DOCKER_PASSWORD != '' }}
+      YANDEX: ${{ secrets.YC_KEYS != '' }}
+      DEPLOY: ${{ secrets.YC_SA_ID != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and start services
+        run: |
+          echo RABBIT_USER=messenger > .env
+          for key in JWT_SECRET POSTGRES_PASSWORD RABBIT_PASS; do
+            echo "$key=$(openssl rand -hex 32)" >> .env
+          done
+          docker compose up --build --wait --wait-timeout 240
+      - name: Test services
+        run: |
+          pip install -r requirements-dev.txt
+          python -m pytest --component-containers -ra --junitxml=results.xml
+          if grep -q '<skipped' results.xml; then exit 1; fi
+
+      - name: Publish Files to Docker Hub
+        if: env.RELEASE == 'true' && env.DOCKERHUB == 'true'
+        env:
+          USERNAME: ${{ secrets.DOCKER_USERNAME }}
+          TOKEN: ${{ secrets.DOCKER_PASSWORD }}
+        run: |
+          echo "$TOKEN" | docker login -u "$USERNAME" --password-stdin
+          docker tag "$(docker compose images -q files)" "$USERNAME/messenger-files:$GITHUB_SHA"
+          docker push "$USERNAME/messenger-files:$GITHUB_SHA"
+
+      - name: Publish Calls to Yandex Container Registry
+        if: env.RELEASE == 'true' && env.YANDEX == 'true'
+        env:
+          KEY: ${{ secrets.YC_KEYS }}
+          IMAGE: cr.yandex/${{ secrets.YC_REGISTRY_ID }}/${{ secrets.YC_CONTAINER_NAME }}:${{ github.sha }}
+        run: |
+          printf '%s' "$KEY" | docker login cr.yandex -u json_key --password-stdin
+          docker tag "$(docker compose images -q calls)" "$IMAGE"
+          docker push "$IMAGE"
+      - uses: yc-actions/yc-sls-container-deploy@v5
+        if: env.RELEASE == 'true' && env.YANDEX == 'true' && env.DEPLOY == 'true'
+        with:
+          yc-sa-json-credentials: ${{ secrets.YC_KEYS }}
+          folder-id: ${{ secrets.YC_FOLDER_ID }}
+          container-name: ${{ secrets.YC_CONTAINER_NAME }}
+          revision-image-url: cr.yandex/${{ secrets.YC_REGISTRY_ID }}/${{ secrets.YC_CONTAINER_NAME }}:${{ github.sha }}
+          revision-service-account-id: ${{ secrets.YC_SA_ID }}
+          revision-network-id: ${{ secrets.YC_NETWORK_ID }}
+          revision-memory: 512Mb
+          revision-env: |
+            JWT_SECRET=${{ secrets.JWT_SECRET }}
+            RABBIT_HOST=${{ secrets.RABBIT_HOST }}
+            RABBIT_USER=${{ secrets.RABBIT_USER }}
+            RABBIT_PASS=${{ secrets.RABBIT_PASS }}
+            CHATS_URL=${{ secrets.CHATS_URL }}
+      - if: always()
+        run: docker compose down -v
